@@ -483,7 +483,6 @@ function handleInteractionStart(e) {
     state.isLeftDown = true;
     state.isDragging = false;
     state.lastPos = pos;
-    state.currentDragChanges = [];
     state.currentEraseChanges = [];
 
     if (state.activeMode === 'draw') {
@@ -507,14 +506,36 @@ function handleInteractionStart(e) {
 
 /**
  * Handles the movement part of an interaction (mousemove or touchmove).
- * Optimized with requestAnimationFrame to prevent performance issues.
+ * Draw/border moves use requestAnimationFrame; mark drags are handled synchronously.
  * Processes drawing lines, dragging marks, or extending borders.
  * @param {MouseEvent|TouchEvent} e - The browser's move event.
  * @returns {void}
  */
 function handleInteractionMove(e) {
-    if (!state.isLeftDown) return;
-    if (e.changedTouches && e.changedTouches[0].identifier !== state.activeTouchId) return;
+    if (!state.isLeftDown) return;
+    if (e.changedTouches && e.changedTouches[0].identifier !== state.activeTouchId) return;
+
+    // Mark drags are processed synchronously so touch matches mouse:
+    // every cell entered is marked and gets its own history entry.
+    if (state.activeMode === 'mark') {
+        const pos = getEventPos(e);
+        if (!pos.onGrid) {
+            handleInteractionEnd(e);
+            return;
+        }
+        const prevPos = state.lastPos;
+        const justStartedDragging = !state.isDragging && prevPos &&
+            (pos.row !== prevPos.row || pos.col !== prevPos.col);
+        if (justStartedDragging) {
+            state.isDragging = true;
+            markDragCell(prevPos.row, prevPos.col);
+        }
+        if (state.isDragging) {
+            markDragCell(pos.row, pos.col);
+        }
+        state.lastPos = pos;
+        return;
+    }
 
     // Cancel any previously scheduled frame to ensure only the latest event is processed.
     if (state.animationFrameId) {
@@ -533,22 +554,7 @@ function handleInteractionMove(e) {
         if (state.lastPos && (pos.row !== state.lastPos.row || pos.col !== state.lastPos.col)) {
             state.isDragging = true;
         }
-        if (state.activeMode === 'mark' && state.isDragging) {
-            if (state.currentDragChanges.length === 0 && state.lastPos) {
-                const { row, col } = state.lastPos;
-                if (state.playerGrid[row][col] === 0) {
-                    if (applyMarkChange(row, col, 0, 2)) {
-                        state.currentDragChanges.push({ r: row, c: col, from: 0, to: 2 });
-                    }
-                }
-            }
-            const { row, col } = pos;
-            if (state.playerGrid[row][col] === 0) {
-                if (applyMarkChange(row, col, 0, 2)) {
-                    state.currentDragChanges.push({ r: row, c: col, from: 0, to: 2 });
-                }
-            }
-        } else if (state.activeMode === 'draw') {
+        if (state.activeMode === 'draw') {
             state.isDragging = true;
             const painter = (ctx) => {
                 if (!state.lastPos) return;
@@ -589,6 +595,20 @@ function handleInteractionMove(e) {
 }
 
 /**
+ * Marks one cell during a drag and records it in history, matching mouse drag.
+ * @param {number} row - Grid row.
+ * @param {number} col - Grid column.
+ * @returns {void}
+ */
+function markDragCell(row, col) {
+    if (state.playerGrid[row][col] !== 0) return;
+    if (applyMarkChange(row, col, 0, 2)) {
+        pushHistory({ type: 'mark', r: row, c: col, from: 0, to: 2 });
+    }
+}
+
+
+/**
  * Handles the end of an interaction (mouseup or touchend).
  * Finalizes the action (e.g., placing a star, finishing a drawing) and pushes the change to the history stack for undo/redo.
  * @param {MouseEvent|TouchEvent} e - The browser's end event.
@@ -607,21 +627,10 @@ function handleInteractionEnd(e) {
     const wasDrawingBorder = state.activeMode === 'border' && !state.isBorderEraserActive && state.currentBorderPath.size > 0;
     const wasErasingBorder = state.activeMode === 'border' && state.isBorderEraserActive;
 
-    if (state.activeMode === 'mark') {
-        if (state.isDragging) {
-            if (state.currentDragChanges.length > 0) {
-                const finalChanges = [];
-                const seen = new Set();
-                state.currentDragChanges.forEach(c => {
-                    const key = `${c.r},${c.c}`;
-                    if (!seen.has(key)) {
-                        seen.add(key);
-                        finalChanges.push(c);
-                    }
-                });
-                pushHistory({ type: 'compoundMark', changes: finalChanges });
-            }
-        } else {
+    if (state.activeMode === 'mark') {
+        // Drag marks were already recorded per cell while moving.
+        // Only a single tap needs to finalize its mark here.
+        if (!state.isDragging && state.lastPos) {
             const { row, col } = state.lastPos;
             const fromState = state.playerGrid[row][col];
             if (fromState === 0) {
@@ -633,8 +642,9 @@ function handleInteractionEnd(e) {
             } else if (fromState === 1) {
                 removeStarAndUndoAutoX(row, col);
             }
-        }
-    } else if (state.activeMode === 'draw' && preActionState) {
+        }
+    }
+    else if (state.activeMode === 'draw' && preActionState) {
         const afterState = state.bufferCtx.getImageData(0, 0, state.bufferCanvas.width, state.bufferCanvas.height);
         pushHistory({ type: 'draw', before: preActionState, after: afterState });
     } else if (wasDrawingBorder) {
@@ -663,7 +673,6 @@ function handleInteractionEnd(e) {
     state.isLeftDown = false;
     state.isDragging = false;
     state.lastPos = null;
-    state.currentDragChanges = [];
     state.currentEraseChanges = [];
     preActionState = null;
     state.currentBorderPath = new Set();

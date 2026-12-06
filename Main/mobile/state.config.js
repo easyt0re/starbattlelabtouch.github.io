@@ -66,7 +66,6 @@ const state = {
     isLeftDown: false, // Tracks if the left mouse button is currently pressed.
     isDragging: false, // Tracks if a drag operation is in progress.
     lastPos: null, // Stores the last known position (row, col) during a drag.
-    currentDragChanges: [], // Batches cell changes from a single drag for a single undo action.
     currentEraseChanges: [], // Batches border cells erased during a single drag action.
     activeTouchId: null, // Tracks the unique identifier of the active touch point to prevent multi-touch conflicts.
     animationFrameId: null, // Stores the ID for `requestAnimationFrame` to optimize drag-based drawing.
